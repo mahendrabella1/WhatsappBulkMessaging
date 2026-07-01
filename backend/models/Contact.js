@@ -1,0 +1,31 @@
+const mongoose = require("mongoose");
+const contactSchema = new mongoose.Schema(
+  {
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    phone: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+    },
+    label: {
+      type: String,
+      enum: ["interested", "follow_up", "converted", "not_interested", "none"],
+      default: "none",
+    },
+    tags: [String],
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+module.exports = mongoose.model("Contact", contactSchema);

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { Search, Send, Loader2, MessageSquare } from "lucide-react";
-import { getConversations, getMessages, sendSingleMessage } from "../services/api";
+import { Search, Send, Loader2, MessageSquare, Star } from "lucide-react";
+import { getConversations, getMessages, sendSingleMessage, toggleImportantContact, getSettings, updateSettings } from "../services/api";
 import { useSocket } from "../context/SocketContext";
 import MessageBubble from "../components/MessageBubble";
 
@@ -17,11 +17,23 @@ const formatRelativeTime = (ts) => {
 };
 
 const LABELS = {
-  none: { color: "bg-slate-200", text: "—" },
-  interested: { color: "bg-wa-green/20 text-wa-green", text: "Interested" },
-  follow_up: { color: "bg-yellow-100 text-yellow-700", text: "Follow Up" },
-  converted: { color: "bg-blue-100 text-blue-700", text: "Converted" },
-  not_interested: { color: "bg-red-100 text-red-700", text: "Not Interested" },
+  none: { color: "bg-slate-200 text-slate-700", text: "—" },
+  interested: { color: "bg-wa-green/20 text-wa-green font-bold", text: "Interested" },
+  follow_up: { color: "bg-yellow-100 text-yellow-700 font-bold", text: "Follow Up" },
+  converted: { color: "bg-blue-100 text-blue-700 font-bold", text: "Converted" },
+  not_interested: { color: "bg-red-100 text-red-700 font-bold", text: "Not Interested" },
+};
+
+const getAvatarGradient = (phone) => {
+  const num = phone.split("").reduce((acc, char) => acc + char.charCodeAt(0), 0);
+  const gradients = [
+    "from-emerald-400 to-teal-500",
+    "from-wa-green to-emerald-600",
+    "from-cyan-400 to-blue-500",
+    "from-emerald-500 to-wa-dark",
+    "from-teal-400 to-cyan-500",
+  ];
+  return gradients[num % gradients.length];
 };
 
 export default function Chats() {
@@ -37,6 +49,12 @@ export default function Chats() {
   const bottomRef = useRef(null);
   const inputRef = useRef(null);
 
+  // Auto Reply State
+  const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
+  const [autoReplyMessage, setAutoReplyMessage] = useState("");
+  const [showAutoReplyModal, setShowAutoReplyModal] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+
   const loadConversations = useCallback(async () => {
     try {
       const res = await getConversations({ search });
@@ -48,8 +66,19 @@ export default function Chats() {
     }
   }, [search]);
 
+  // Load chats and settings on mount
   useEffect(() => {
     loadConversations();
+    const fetchSettings = async () => {
+      try {
+        const res = await getSettings();
+        setAutoReplyEnabled(res.data.autoReplyEnabled);
+        setAutoReplyMessage(res.data.autoReplyMessage);
+      } catch (err) {
+        console.error("Failed to load settings:", err);
+      }
+    };
+    fetchSettings();
   }, [loadConversations]);
 
   useEffect(() => {
@@ -78,10 +107,7 @@ export default function Chats() {
     if (!socket) return;
 
     socket.on("new_message", (msg) => {
-      // Update conversations list
       loadConversations();
-
-      // Update open chat
       if (msg.phone === selectedPhone) {
         setMessages((prev) => [...prev, msg]);
       }
@@ -122,110 +148,206 @@ export default function Chats() {
     }
   };
 
+  const handleStarToggle = async (e, phone, isImportant) => {
+    e.stopPropagation();
+    try {
+      await toggleImportantContact(phone, !isImportant);
+      setConversations((prev) =>
+        prev.map((c) => (c.phone === phone ? { ...c, isImportant: !isImportant } : c))
+      );
+    } catch (err) {
+      console.error("Error toggling star:", err);
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    setSavingSettings(true);
+    try {
+      await updateSettings({
+        autoReplyEnabled,
+        autoReplyMessage,
+      });
+      setShowAutoReplyModal(false);
+    } catch (err) {
+      alert("Failed to save settings");
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const sortedConversations = [...conversations].sort((a, b) => {
+    if (a.isImportant && !b.isImportant) return -1;
+    if (!a.isImportant && b.isImportant) return 1;
+    return new Date(b.lastTimestamp).getTime() - new Date(a.lastTimestamp).getTime();
+  });
+
   const selectedConv = conversations.find((c) => c.phone === selectedPhone);
 
   return (
-    <div className="h-full flex overflow-hidden">
-      {/* Conversations list */}
-      <div className="w-72 border-r border-surface-border flex flex-col bg-white overflow-hidden shrink-0 shadow-sm">
-        {/* Search */}
-        <div className="p-3 border-b border-surface-border">
+    <div className="h-full flex overflow-hidden bg-slate-50">
+      {/* Conversations list sidebar */}
+      <div className="w-80 border-r border-slate-200/60 flex flex-col bg-white overflow-hidden shrink-0 shadow-sm">
+        {/* Search & Settings header */}
+        <div className="p-4 border-b border-slate-100">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-base font-bold text-slate-800">Chats</h2>
+            <button
+              onClick={() => setShowAutoReplyModal(true)}
+              className={`text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-md transition-all duration-150 border border-slate-100 ${
+                autoReplyEnabled
+                  ? "bg-wa-green/10 text-wa-green border-wa-green/20"
+                  : "bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+              }`}
+            >
+              🤖 Auto Reply: {autoReplyEnabled ? "ON" : "OFF"}
+            </button>
+          </div>
           <div className="relative">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search contacts..."
-              className="input pl-8 text-xs"
+              placeholder="Search chats or numbers..."
+              className="input pl-8 text-xs h-9 bg-slate-50 border-slate-100 focus:bg-white"
             />
           </div>
         </div>
 
-        {/* List */}
-        <div className="flex-1 overflow-y-auto">
+        {/* Chats List */}
+        <div className="flex-1 overflow-y-auto divide-y divide-slate-100/60 px-2 py-1">
           {loadingConvs ? (
-            Array(6).fill(0).map((_, i) => (
-              <div key={i} className="px-4 py-3 border-b border-surface-border/50 animate-pulse">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-full bg-[#F3FAF4] shrink-0" />
-                  <div className="flex-1">
-                    <div className="h-3 bg-[#F3FAF4] rounded w-24 mb-2" />
-                    <div className="h-2.5 bg-[#F3FAF4] rounded w-36" />
+            Array(6)
+              .fill(0)
+              .map((_, i) => (
+                <div key={i} className="px-4 py-3.5 animate-pulse">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-full bg-slate-100 shrink-0" />
+                    <div className="flex-1">
+                      <div className="h-3 bg-slate-100 rounded w-24 mb-2.5" />
+                      <div className="h-2.5 bg-slate-100 rounded w-40" />
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))
-          ) : conversations.length === 0 ? (
-            <div className="p-6 text-center text-slate-500 text-xs">
-              No conversations yet.
+              ))
+          ) : sortedConversations.length === 0 ? (
+            <div className="p-8 text-center text-slate-400 text-xs">
+              <MessageSquare className="mx-auto text-slate-300 mb-2" size={24} />
+              No conversations found.
             </div>
           ) : (
-            conversations.map((conv) => (
+            sortedConversations.map((conv) => (
               <button
                 key={conv.phone}
                 onClick={() => setSelectedPhone(conv.phone)}
-                className={`w-full text-left px-4 py-3 border-b border-surface-border/50 hover:bg-surface-hover/60 transition-colors ${
-                  selectedPhone === conv.phone ? "bg-wa-green/8 border-l-2 border-l-wa-green" : ""
+                className={`w-full text-left px-3.5 py-3 rounded-2xl mb-1 transition-all duration-150 group flex items-center gap-3 relative ${
+                  selectedPhone === conv.phone
+                    ? "bg-wa-green/10 text-wa-green border border-wa-green/20"
+                    : "hover:bg-slate-50 border border-transparent"
                 }`}
               >
-                <div className="flex items-center gap-3">
-                  {/* Avatar */}
-                  <div className="w-9 h-9 rounded-full bg-surface-hover flex items-center justify-center shrink-0 text-sm font-semibold text-wa-green">
-                    {(conv.name || conv.phone)[0].toUpperCase()}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-900 text-xs font-medium truncate">{conv.name}</span>
-                      <span className="text-slate-500 text-xs ml-2 shrink-0">
-                        {formatRelativeTime(conv.lastTimestamp)}
-                      </span>
-                    </div>
-                    <p className="text-slate-400 text-xs truncate mt-0.5">
-                      {conv.lastDirection === "outgoing" ? "You: " : ""}
-                      {conv.lastMessage}
-                    </p>
-                  </div>
+                <div
+                  className={`w-10 h-10 rounded-full bg-gradient-to-tr ${getAvatarGradient(
+                    conv.phone
+                  )} flex items-center justify-center shrink-0 text-sm font-bold text-white shadow-sm shadow-emerald-500/10`}
+                >
+                  {(conv.name || conv.phone)[0].toUpperCase()}
                 </div>
+
+                <div className="flex-1 min-w-0 pr-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-800 text-xs font-bold truncate group-hover:text-wa-dark transition-colors">
+                      {conv.name || conv.phone}
+                    </span>
+                    <span className="text-slate-400 text-[10px] ml-2 shrink-0 font-medium">
+                      {formatRelativeTime(conv.lastTimestamp)}
+                    </span>
+                  </div>
+                  <p className="text-slate-400 text-xs truncate mt-1 leading-normal">
+                    {conv.lastDirection === "outgoing" ? "You: " : ""}
+                    {conv.lastMessage}
+                  </p>
+                </div>
+
+                <button
+                  onClick={(e) => handleStarToggle(e, conv.phone, conv.isImportant)}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 shrink-0 p-1 rounded-full hover:bg-slate-100/50 transition-all"
+                  title={conv.isImportant ? "Unmark as Important" : "Mark as Important"}
+                >
+                  <Star
+                    size={14}
+                    className={`transition-all duration-150 ${
+                      conv.isImportant
+                        ? "fill-yellow-400 text-yellow-400 scale-110"
+                        : "text-slate-300 opacity-0 group-hover:opacity-100 hover:text-slate-500"
+                    }`}
+                  />
+                </button>
               </button>
             ))
           )}
         </div>
       </div>
 
-      {/* Chat window */}
+      {/* Active Chat Window */}
       {selectedPhone ? (
-        <div className="flex-1 flex flex-col overflow-hidden">
+        <div className="flex-1 flex flex-col overflow-hidden bg-[#efebe4] relative">
+          <div className="absolute inset-0 opacity-[0.06] bg-repeat pointer-events-none" style={{ backgroundImage: "url('https://user-images.githubusercontent.com/15075759/28719144-86dc0f70-73b1-11e7-911d-60d70fcded21.png')" }}></div>
+
           {/* Chat header */}
-          <div className="h-14 px-5 border-b border-surface-border flex items-center justify-between bg-white shrink-0">
+          <div className="h-16 px-6 border-b border-slate-200/50 flex items-center justify-between bg-white/95 backdrop-blur-md shadow-sm shrink-0 z-10">
             <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-full bg-surface-hover flex items-center justify-center text-sm font-semibold text-wa-green">
+              <div
+                className={`w-9 h-9 rounded-full bg-gradient-to-tr ${getAvatarGradient(
+                  selectedPhone
+                )} flex items-center justify-center text-sm font-bold text-white shadow-sm`}
+              >
                 {(selectedConv?.name || selectedPhone)[0].toUpperCase()}
               </div>
               <div>
-                <p className="text-slate-900 text-sm font-medium">{selectedConv?.name || selectedPhone}</p>
-                <p className="text-slate-500 text-xs font-mono">{selectedPhone}</p>
+                <div className="flex items-center gap-2">
+                  <p className="text-slate-800 text-sm font-bold leading-tight">
+                    {selectedConv?.name || selectedPhone}
+                  </p>
+                  <button
+                    onClick={(e) => handleStarToggle(e, selectedPhone, selectedConv?.isImportant)}
+                    className="p-0.5 rounded-full hover:bg-slate-100 transition-colors"
+                  >
+                    <Star
+                      size={14}
+                      className={
+                        selectedConv?.isImportant
+                          ? "fill-yellow-400 text-yellow-400"
+                          : "text-slate-300 hover:text-slate-400"
+                      }
+                    />
+                  </button>
+                </div>
+                <p className="text-slate-400 text-xs font-mono mt-0.5">{selectedPhone}</p>
               </div>
             </div>
+
             {selectedConv?.label && selectedConv.label !== "none" && (
-              <span className={`badge text-slate-900 ${LABELS[selectedConv.label]?.color || "bg-slate-600"}`}>
+              <span className={`badge px-2.5 py-0.5 rounded-md font-semibold text-[10px] uppercase tracking-wider ${LABELS[selectedConv.label]?.color}`}>
                 {LABELS[selectedConv.label]?.text}
               </span>
             )}
           </div>
 
-          {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-4" style={{ background: "#EFF7EC" }}>
+          {/* Messages stream */}
+          <div className="flex-1 overflow-y-auto p-6 flex flex-col z-10">
             {loadingMsgs ? (
-              <div className="flex items-center justify-center h-full">
-                <Loader2 size={20} className="animate-spin text-slate-500" />
+              <div className="flex flex-col items-center justify-center h-full gap-2">
+                <Loader2 size={24} className="animate-spin text-wa-green" />
+                <span className="text-xs text-slate-500 font-medium">Loading chat history...</span>
               </div>
             ) : messages.length === 0 ? (
-              <div className="flex flex-col items-center justify-center h-full text-slate-500 text-xs">
-                <MessageSquare size={24} className="mb-2" />
-                No messages yet
+              <div className="flex flex-col items-center justify-center h-full text-slate-400 text-xs gap-2">
+                <MessageSquare size={32} className="text-slate-300" />
+                <p className="font-semibold">No messages yet</p>
+                <p className="text-[10px]">Send a message to initiate the conversation.</p>
               </div>
             ) : (
-              <div className="space-y-0.5">
+              <div className="space-y-1">
                 {messages.map((msg) => (
                   <MessageBubble key={msg._id} message={msg} />
                 ))}
@@ -234,31 +356,96 @@ export default function Chats() {
             )}
           </div>
 
-          {/* Input */}
-          <div className="px-4 py-3 border-t border-surface-border bg-surface-card flex items-end gap-3">
+          {/* Chat composer panel */}
+          <div className="px-5 py-4 border-t border-slate-200/50 bg-white/95 backdrop-blur-md flex items-end gap-3 z-10 shadow-lg">
             <textarea
               ref={inputRef}
               value={msgInput}
               onChange={(e) => setMsgInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Type a message... (Enter to send)"
+              placeholder="Type a message... (Press Enter to send)"
               rows={1}
-              className="input resize-none flex-1 max-h-24"
-              style={{ minHeight: 40 }}
+              className="input resize-none flex-1 max-h-24 py-3 bg-slate-50 border-slate-100 hover:bg-slate-100/30 focus:bg-white transition-all shadow-inner text-sm"
+              style={{ minHeight: 44 }}
             />
             <button
               onClick={handleSend}
               disabled={!msgInput.trim() || sending}
-              className="btn-primary h-10 px-4 shrink-0 disabled:opacity-50"
+              className="btn-primary h-11 px-5 shrink-0 shadow-md shadow-emerald-500/10 hover:shadow-emerald-500/25 active:scale-[0.98] transition-transform disabled:opacity-50"
             >
-              {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+              {sending ? <Loader2 size={16} className="animate-spin text-slate-900" /> : <Send size={16} />}
             </button>
           </div>
         </div>
       ) : (
-        <div className="flex-1 flex items-center justify-center text-slate-500 flex-col gap-3">
-          <MessageSquare size={32} className="text-slate-600" />
-          <p className="text-sm">Select a conversation to start chatting</p>
+        <div className="flex-1 flex items-center justify-center text-slate-400 flex-col gap-3 relative bg-slate-100/50">
+          <div className="absolute inset-0 opacity-[0.03] bg-repeat pointer-events-none" style={{ backgroundImage: "url('https://user-images.githubusercontent.com/15075759/28719144-86dc0f70-73b1-11e7-911d-60d70fcded21.png')" }}></div>
+          <div className="w-16 h-16 rounded-3xl bg-wa-green/10 flex items-center justify-center mb-1 text-wa-green shadow-inner">
+            <MessageSquare size={32} />
+          </div>
+          <h3 className="text-slate-800 font-bold text-sm">WhatsApp Chat Inbox</h3>
+          <p className="text-xs text-slate-400 text-center max-w-xs leading-relaxed">
+            Select an active conversation from the sidebar chats list to view message history, checkmarks, and chat in real-time.
+          </p>
+        </div>
+      )}
+
+      {/* Auto Reply Settings Modal */}
+      {showAutoReplyModal && (
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-3xl p-6 max-w-md w-full shadow-xl border border-slate-100 flex flex-col gap-4 animate-in fade-in zoom-in duration-200">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Auto Reply Settings</h3>
+              <p className="text-xs text-slate-500 mt-1">Configure automatic responses when customers send a message.</p>
+            </div>
+
+            {/* Toggle option */}
+            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-100/50">
+              <div>
+                <p className="text-xs font-bold text-slate-800">Enable Auto Reply</p>
+                <p className="text-[10px] text-slate-400">Respond automatically to incoming messages.</p>
+              </div>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoReplyEnabled}
+                  onChange={(e) => setAutoReplyEnabled(e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-wa-green"></div>
+              </label>
+            </div>
+
+            {/* Message Input */}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">Auto Reply Message</label>
+              <textarea
+                value={autoReplyMessage}
+                onChange={(e) => setAutoReplyMessage(e.target.value)}
+                disabled={!autoReplyEnabled}
+                rows={4}
+                className="input resize-none bg-slate-50 border-slate-100 hover:bg-slate-100/30 focus:bg-white disabled:opacity-50 text-xs"
+                placeholder="Type auto reply response..."
+              />
+            </div>
+
+            {/* Actions */}
+            <div className="flex justify-end gap-2 mt-2">
+              <button
+                onClick={() => setShowAutoReplyModal(false)}
+                className="px-4 py-2 rounded-xl text-slate-500 hover:bg-slate-100 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleSaveSettings}
+                disabled={savingSettings}
+                className="btn-primary px-5 py-2 text-xs font-bold text-slate-900 bg-wa-green hover:bg-wa-dark rounded-3xl"
+              >
+                {savingSettings ? "Saving..." : "Save Settings"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

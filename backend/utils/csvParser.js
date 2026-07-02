@@ -32,7 +32,16 @@ const parseCSV = (buffer) => {
 
         if (phone) {
           // Clean phone number: remove spaces, dashes, +
-          const cleanPhone = phone.replace(/[\s\-\+]/g, "");
+          let cleanPhone = phone.replace(/[\s\-\+]/g, "");
+
+          // Handle scientific notation (common Excel CSV export issue)
+          if (cleanPhone.includes("e") || cleanPhone.includes("E")) {
+            const num = Number(cleanPhone);
+            if (!isNaN(num)) {
+              cleanPhone = String(num);
+            }
+          }
+
           results.push({ name: name.trim(), phone: cleanPhone });
         }
       })

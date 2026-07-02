@@ -1,8 +1,12 @@
 const express = require("express");
 const router = express.Router();
-const { verifyWebhook, handleWebhook } = require("../controllers/webhookController");
+const {
+  handleTwilioIncomingMessage,
+  handleTwilioStatusUpdate,
+} = require("../controllers/webhookController");
 
-router.get("/webhook", verifyWebhook);
-router.post("/webhook", handleWebhook);
+// Twilio webhook endpoints
+router.post("/webhook/twilio/message", handleTwilioIncomingMessage);
+router.post("/webhook/twilio/status", handleTwilioStatusUpdate);
 
 module.exports = router;

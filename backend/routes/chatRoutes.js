@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const Message = require("../models/Message");
 const Contact = require("../models/Contact");
+const Setting = require("../models/Setting");
 
 // Get all conversations (latest message per phone)
 router.get("/conversations", async (req, res) => {
@@ -38,6 +39,7 @@ router.get("/conversations", async (req, res) => {
           phone: conv._id,
           name: contact?.name || conv.contactName || conv._id,
           label: contact?.label || "none",
+          isImportant: contact?.isImportant || false,
           lastMessage: conv.lastMessage,
           lastDirection: conv.lastDirection,
           lastStatus: conv.lastStatus,
@@ -106,6 +108,52 @@ router.get("/stats", async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch stats" });
+  }
+});
+
+// Get all settings
+router.get("/settings", async (req, res) => {
+  try {
+    const settings = await Setting.find({});
+    const settingsObj = {};
+    settings.forEach((s) => {
+      settingsObj[s.key] = s.value;
+    });
+    // Defaults if not defined
+    if (settingsObj.autoReplyEnabled === undefined) settingsObj.autoReplyEnabled = false;
+    if (settingsObj.autoReplyMessage === undefined) {
+      settingsObj.autoReplyMessage = "Thank you for reaching out! We have received your message and will get back to you shortly.";
+    }
+    res.json(settingsObj);
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch settings" });
+  }
+});
+
+// Update settings
+router.post("/settings", async (req, res) => {
+  try {
+    const { autoReplyEnabled, autoReplyMessage } = req.body;
+
+    if (autoReplyEnabled !== undefined) {
+      await Setting.findOneAndUpdate(
+        { key: "autoReplyEnabled" },
+        { value: autoReplyEnabled },
+        { upsert: true }
+      );
+    }
+
+    if (autoReplyMessage !== undefined) {
+      await Setting.findOneAndUpdate(
+        { key: "autoReplyMessage" },
+        { value: autoReplyMessage },
+        { upsert: true }
+      );
+    }
+
+    res.json({ message: "Settings updated successfully" });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to update settings" });
   }
 });
 

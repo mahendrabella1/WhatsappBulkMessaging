@@ -1,155 +1,250 @@
 const Message = require("../models/Message");
 const Contact = require("../models/Contact");
+const Campaign = require("../models/Campaign");
+const Setting = require("../models/Setting");
 const whatsappService = require("../services/whatsappService");
 
-// Webhook verification (GET)
-const verifyWebhook = (req, res) => {
-  const mode = req.query["hub.mode"];
-  const token = req.query["hub.verify_token"];
-  const challenge = req.query["hub.challenge"];
-
-  if (mode === "subscribe" && token === process.env.WEBHOOK_VERIFY_TOKEN) {
-    console.log("Webhook verified");
-    res.status(200).send(challenge);
-  } else {
-    res.status(403).json({ error: "Verification failed" });
-  }
+// Helper to normalize phone numbers (strip "whatsapp:", leading "+", and formatting characters)
+const normalizePhone = (phoneStr) => {
+  if (!phoneStr) return "";
+  return phoneStr
+    .trim()
+    .replace(/^whatsapp:/i, "")
+    .replace(/^\+/, "")
+    .replace(/[\s\-\(\)]/g, "");
 };
 
-// Webhook event handler (POST)
-const handleWebhook = async (req, res) => {
+// Handle incoming message from customer via Twilio
+const handleTwilioIncomingMessage = async (req, res) => {
   const io = req.app.get("io");
 
   try {
-    const body = req.body;
+    const payload = req.body;
+    console.log("Twilio Incoming Message Payload:", payload);
 
-    if (body.object !== "whatsapp_business_account") {
-      return res.sendStatus(404);
+    const fromTwilio = payload.From; // e.g. "whatsapp:+919876543210"
+    const messageId = payload.MessageSid; // e.g. "SM..."
+    const text = payload.Body || "";
+    const profileName = payload.ProfileName || "";
+
+    if (!fromTwilio || !messageId) {
+      return res.status(400).send("Missing required Twilio parameters");
     }
 
-    const entries = body.entry || [];
+    const phone = normalizePhone(fromTwilio);
 
-    for (const entry of entries) {
-      const changes = entry.changes || [];
+    // Parse message type
+    let type = "text";
+    let messageText = text;
 
-      for (const change of changes) {
-        const value = change.value;
+    // Twilio sends NumMedia if there are attachments
+    const numMedia = parseInt(payload.NumMedia || "0", 10);
+    if (numMedia > 0) {
+      const mediaType = payload.MediaType0 || "";
+      if (mediaType.startsWith("image/")) {
+        type = "image";
+        messageText = "[Image received]";
+      } else if (mediaType.startsWith("audio/")) {
+        type = "audio";
+        messageText = "[Audio received]";
+      } else if (mediaType.startsWith("application/pdf") || mediaType.startsWith("text/") || mediaType.includes("document")) {
+        type = "document";
+        messageText = "[Document received]";
+      } else {
+        type = "document";
+        messageText = `[Attachment: ${mediaType || "media"} received]`;
+      }
+    }
 
-        // Handle incoming messages
-        if (value.messages) {
-          for (const msg of value.messages) {
-            await handleIncomingMessage(msg, value.contacts, io);
+    // Find contact by normalized phone
+    let contact = await Contact.findOne({ phone });
+
+    if (!contact) {
+      contact = await Contact.create({
+        phone: phone,
+        name: profileName || phone,
+        label: "none",
+      });
+    }
+
+    // Save message to DB
+    const savedMsg = await Message.create({
+      phone,
+      contactName: contact.name,
+      text: messageText,
+      type,
+      direction: "incoming",
+      status: "delivered", // incoming messages are delivered
+      messageId,
+      timestamp: new Date(),
+    });
+
+    // Mark as read in Twilio
+    try {
+      await whatsappService.markAsRead(messageId);
+    } catch (e) {
+      console.error("Mark as read failed:", e.message);
+    }
+
+    // Emit to frontend
+    io.emit("new_message", savedMsg);
+    io.emit("incoming_message", {
+      phone,
+      contactName: contact.name,
+      text: messageText,
+      timestamp: savedMsg.timestamp,
+      messageId: savedMsg._id,
+    });
+
+    // Auto-reply logic
+    try {
+      const autoReplyEnabledSetting = await Setting.findOne({ key: "autoReplyEnabled" });
+      const autoReplyEnabled = autoReplyEnabledSetting ? autoReplyEnabledSetting.value === true : false;
+
+      if (autoReplyEnabled) {
+        const autoReplyMsgSetting = await Setting.findOne({ key: "autoReplyMessage" });
+        const autoReplyMessage = autoReplyMsgSetting ? autoReplyMsgSetting.value : "Thank you for reaching out! We have received your message and will get back to you shortly.";
+
+        setTimeout(async () => {
+          try {
+            console.log(`Sending auto-reply to ${phone}: "${autoReplyMessage}"`);
+            const replyResult = await whatsappService.sendTextMessage(phone, autoReplyMessage);
+            const replyMessageId = replyResult?.messages?.[0]?.id || "";
+
+            const savedReply = await Message.create({
+              phone,
+              contactName: contact.name,
+              text: autoReplyMessage,
+              type: "text",
+              direction: "outgoing",
+              status: "sent",
+              messageId: replyMessageId,
+              timestamp: new Date(),
+            });
+
+            // Emit to frontend
+            io.emit("new_message", savedReply);
+          } catch (replyErr) {
+            console.error("Auto-reply send failed:", replyErr);
           }
-        }
+        }, 1000);
+      }
+    } catch (settingErr) {
+      console.error("Auto-reply check settings failed:", settingErr);
+    }
 
-        // Handle status updates
-        if (value.statuses) {
-          for (const status of value.statuses) {
-            await handleStatusUpdate(status, io);
-          }
+    // Twilio webhooks expect an XML response
+    res.type("text/xml").send("<Response></Response>");
+  } catch (err) {
+    console.error("Twilio Incoming Webhook Error:", err);
+    res.status(500).send("Webhook handler failed");
+  }
+};
+
+// Handle message status callback from Twilio (outgoing messages)
+const handleTwilioStatusUpdate = async (req, res) => {
+  const io = req.app.get("io");
+
+  try {
+    const payload = req.body;
+    console.log("Twilio Status Update Payload:", payload);
+
+    const messageId = payload.MessageSid;
+    const twilioStatus = payload.MessageStatus; // queued, failed, sent, delivered, read, undelivered
+    const toTwilio = payload.To; // e.g. "whatsapp:+919876543210"
+
+    if (!messageId || !twilioStatus) {
+      return res.status(400).send("Missing status update parameters");
+    }
+
+    const phone = normalizePhone(toTwilio);
+
+    // Map Twilio message status to DB statuses
+    const statusMap = {
+      queued: "sent",
+      sent: "sent",
+      delivered: "delivered",
+      read: "read",
+      failed: "failed",
+      undelivered: "failed",
+    };
+
+    const mappedStatus = statusMap[twilioStatus] || twilioStatus;
+
+    // Prepare message update object
+    const updateData = { status: mappedStatus };
+    if (twilioStatus === "failed" || twilioStatus === "undelivered") {
+      const errorCode = payload.ErrorCode || "";
+      const errorMessage = payload.ErrorMessage || "";
+      updateData.errorDetails = `Twilio Error ${errorCode}: ${errorMessage}`.trim();
+    }
+
+    // Update message status in DB
+    const updated = await Message.findOneAndUpdate(
+      { messageId },
+      updateData,
+      { new: true }
+    );
+
+    if (updated) {
+      io.emit("status_update", {
+        messageId,
+        phone,
+        status: mappedStatus,
+        errorDetails: updated.errorDetails,
+      });
+
+      // Recalculate campaign statistics dynamically if this message belongs to a campaign
+      if (updated.campaignId) {
+        try {
+          const counts = await Message.aggregate([
+            { $match: { campaignId: updated.campaignId } },
+            {
+              $group: {
+                _id: "$status",
+                count: { $sum: 1 },
+              },
+            },
+          ]);
+
+          const campaignUpdate = {
+            sentCount: 0,
+            deliveredCount: 0,
+            readCount: 0,
+            failedCount: 0,
+          };
+
+          counts.forEach((c) => {
+            if (c._id === "sent") campaignUpdate.sentCount = c.count;
+            else if (c._id === "delivered") campaignUpdate.deliveredCount = c.count;
+            else if (c._id === "read") campaignUpdate.readCount = c.count;
+            else if (c._id === "failed") campaignUpdate.failedCount = c.count;
+          });
+
+          // Include 'delivered' and 'read' in the 'sent' count since they were sent successfully
+          campaignUpdate.sentCount += campaignUpdate.deliveredCount + campaignUpdate.readCount;
+
+          await Campaign.findByIdAndUpdate(updated.campaignId, campaignUpdate);
+
+          // Emit campaign stats update to client
+          io.emit("campaign_update", {
+            campaignId: updated.campaignId,
+            ...campaignUpdate,
+          });
+        } catch (campaignErr) {
+          console.error("Failed to update campaign counts:", campaignErr);
         }
       }
     }
 
-    res.sendStatus(200);
+    res.type("text/xml").send("<Response></Response>");
   } catch (err) {
-    console.error("Webhook error:", err);
-    res.sendStatus(200); // Always return 200 to Meta
+    console.error("Twilio Status Update Webhook Error:", err);
+    res.status(500).send("Status callback handler failed");
   }
 };
 
-// Handle incoming message from customer
-const handleIncomingMessage = async (msg, contacts, io) => {
-  const phone = msg.from;
-  const messageId = msg.id;
-  const timestamp = new Date(parseInt(msg.timestamp) * 1000);
-
-  let text = "";
-  let type = "text";
-
-  if (msg.type === "text") {
-    text = msg.text?.body || "";
-  } else if (msg.type === "image") {
-    text = "[Image received]";
-    type = "image";
-  } else if (msg.type === "audio") {
-    text = "[Audio received]";
-    type = "audio";
-  } else if (msg.type === "document") {
-    text = "[Document received]";
-    type = "document";
-  } else {
-    text = `[${msg.type} received]`;
-  }
-
-  // Get contact name from webhook payload
-  const contactInfo = contacts?.find((c) => c.wa_id === phone);
-  const contactName = contactInfo?.profile?.name || "";
-
-  // Upsert contact
-  await Contact.findOneAndUpdate(
-    { phone },
-    { phone, name: contactName || phone },
-    { upsert: true, new: true }
-  );
-
-  // Save message
-  const savedMsg = await Message.create({
-    phone,
-    contactName,
-    text,
-    type,
-    direction: "incoming",
-    status: "delivered",
-    messageId,
-    timestamp,
-  });
-
-  // Mark as read
-  try {
-    await whatsappService.markAsRead(messageId);
-  } catch (e) {
-    console.error("Mark as read failed:", e.message);
-  }
-
-  // Emit to frontend
-  io.emit("new_message", savedMsg);
-  io.emit("incoming_message", {
-    phone,
-    contactName,
-    text,
-    timestamp,
-    messageId: savedMsg._id,
-  });
+module.exports = {
+  handleTwilioIncomingMessage,
+  handleTwilioStatusUpdate,
 };
-
-// Handle delivery/read status updates
-const handleStatusUpdate = async (status, io) => {
-  const { id: messageId, status: newStatus, recipient_id: phone } = status;
-
-  const statusMap = {
-    sent: "sent",
-    delivered: "delivered",
-    read: "read",
-    failed: "failed",
-  };
-
-  const mappedStatus = statusMap[newStatus] || newStatus;
-
-  // Update message status in DB
-  const updated = await Message.findOneAndUpdate(
-    { messageId },
-    { status: mappedStatus },
-    { new: true }
-  );
-
-  if (updated) {
-    io.emit("status_update", {
-      messageId,
-      phone,
-      status: mappedStatus,
-    });
-  }
-};
-
-module.exports = { verifyWebhook, handleWebhook };

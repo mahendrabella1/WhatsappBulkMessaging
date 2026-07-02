@@ -1,10 +1,18 @@
-import { Check, CheckCheck } from "lucide-react";
+import { Check, CheckCheck, AlertCircle } from "lucide-react";
 
-const StatusIcon = ({ status }) => {
-  if (status === "read") return <CheckCheck size={12} className="text-wa-green" />;
-  if (status === "delivered") return <CheckCheck size={12} className="text-slate-400" />;
-  if (status === "sent") return <Check size={12} className="text-slate-500" />;
-  if (status === "failed") return <span className="text-red-400 text-xs">!</span>;
+const StatusIcon = ({ status, errorDetails }) => {
+  if (status === "read") return <CheckCheck size={13} className="text-[#53bdeb] shrink-0" title="Read" />;
+  if (status === "delivered") return <CheckCheck size={13} className="text-slate-400/80 shrink-0" title="Delivered" />;
+  if (status === "sent") return <Check size={13} className="text-slate-400/80 shrink-0" title="Sent" />;
+  if (status === "failed") {
+    return (
+      <AlertCircle
+        size={13}
+        className="text-red-500 shrink-0 cursor-help animate-pulse"
+        title={errorDetails || "Message failed to send"}
+      />
+    );
+  }
   return null;
 };
 
@@ -17,18 +25,20 @@ export default function MessageBubble({ message }) {
   const isOutgoing = message.direction === "outgoing";
 
   return (
-    <div className={`flex ${isOutgoing ? "justify-end" : "justify-start"} mb-1`}>
+    <div className={`flex ${isOutgoing ? "justify-end" : "justify-start"} mb-1.5`}>
       <div
-        className={`max-w-xs lg:max-w-sm px-3 py-2 rounded-2xl text-sm leading-relaxed ${
+        className={`max-w-[70%] px-3 py-1.5 rounded-2xl text-slate-800 text-[13px] leading-relaxed shadow-sm transition-all relative ${
           isOutgoing
-            ? "bg-wa-green/20 border border-wa-green/30 text-slate-900 rounded-br-sm"
-            : "bg-surface-card border border-surface-border text-slate-900 rounded-bl-sm"
+            ? "bg-[#d9fdd3] border border-[#c3f0bb] text-slate-900 rounded-tr-none"
+            : "bg-white border border-slate-100 text-slate-900 rounded-tl-none"
         }`}
       >
-        <p className="break-words">{message.text}</p>
-        <div className={`flex items-center gap-1 mt-1 ${isOutgoing ? "justify-end" : "justify-start"}`}>
-          <span className="text-slate-500 text-xs">{formatTime(message.timestamp)}</span>
-          {isOutgoing && <StatusIcon status={message.status} />}
+        <p className="break-words font-medium whitespace-pre-wrap">{message.text}</p>
+        <div className={`flex items-center gap-1.5 mt-1 justify-end select-none`}>
+          <span className="text-[10px] text-slate-400 font-semibold">
+            {formatTime(message.timestamp)}
+          </span>
+          {isOutgoing && <StatusIcon status={message.status} errorDetails={message.errorDetails} />}
         </div>
       </div>
     </div>

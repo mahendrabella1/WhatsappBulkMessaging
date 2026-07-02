@@ -42,6 +42,10 @@ const messageSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    errorDetails: {
+      type: String,
+      default: "",
+    },
     timestamp: {
       type: Date,
       default: Date.now,

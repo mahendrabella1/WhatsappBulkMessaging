@@ -1,109 +1,137 @@
-const axios = require("axios");
+const twilio = require("twilio");
 
-const BASE_URL = `https://graph.facebook.com/v23.0`;
-const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
-const ACCESS_TOKEN = process.env.ACCESS_TOKEN;
+const accountSid = process.env.TWILIO_ACCOUNT_SID;
+const authToken = process.env.TWILIO_AUTH_TOKEN;
+const fromPhone = process.env.TWILIO_WHATSAPP_NUMBER || "whatsapp:+14155238886";
 
-const headers = () => ({
-  Authorization: `Bearer ${ACCESS_TOKEN}`,
-  "Content-Type": "application/json",
-});
+const client = twilio(accountSid, authToken);
+
+// Helper to format recipient phone number to Twilio's WhatsApp E.164 format
+const formatToTwilioPhone = (phone) => {
+  const clean = phone.trim().replace(/^whatsapp:/i, "");
+  if (clean.startsWith("+")) {
+    return `whatsapp:${clean}`;
+  }
+  return `whatsapp:+${clean}`;
+};
+
+// Helper to get public status callback URL (omits localhost to avoid Twilio validation crashes)
+const getStatusCallback = () => {
+  const url = process.env.STATUS_CALLBACK_URL;
+  if (!url) return undefined;
+
+  if (url.includes("localhost") || url.includes("127.0.0.1")) {
+    console.warn("⚠️ STATUS_CALLBACK_URL contains 'localhost' or '127.0.0.1'. Twilio cannot send callbacks to local host. Omitting statusCallback.");
+    return undefined;
+  }
+  return url;
+};
 
 // Send a template message
-const sendTemplateMessage = async (to, templateName, languageCode = "en") => {
-  const body = {
-    messaging_product: "whatsapp",
-    to,
-    type: "template",
-    template: {
-      name: templateName,
-      language: { code: languageCode },
-    },
+const sendTemplateMessage = async (to, templateName) => {
+  const options = {
+    from: fromPhone,
+    to: formatToTwilioPhone(to),
   };
 
-  const response = await axios.post(
-    `${BASE_URL}/${PHONE_NUMBER_ID}/messages`,
-    body,
-    { headers: headers() }
-  );
+  // If the template name is a Content SID (starts with HX), use it.
+  // Otherwise, use it as the template text (body) directly.
+  if (templateName.startsWith("HX")) {
+    options.contentSid = templateName;
+  } else {
+    options.body = templateName;
+  }
 
-  return response.data;
+  const callbackUrl = getStatusCallback();
+  if (callbackUrl) {
+    options.statusCallback = callbackUrl;
+  }
+
+  const message = await client.messages.create(options);
+  return {
+    messages: [{ id: message.sid }]
+  };
 };
 
 // Send a template message with parameters
-const sendTemplateWithParams = async (to, templateName, params = [], languageCode = "en") => {
-  const components = [];
+const sendTemplateWithParams = async (to, templateName, params = []) => {
+  const options = {
+    from: fromPhone,
+    to: formatToTwilioPhone(to),
+  };
 
-  if (params.length > 0) {
-    components.push({
-      type: "body",
-      parameters: params.map((p) => ({ type: "text", text: p })),
+  if (templateName.startsWith("HX")) {
+    options.contentSid = templateName;
+    if (params.length > 0) {
+      const variables = {};
+      params.forEach((p, index) => {
+        variables[String(index + 1)] = p;
+      });
+      options.contentVariables = JSON.stringify(variables);
+    }
+  } else {
+    // Substitute parameters into the template text (useful for Sandbox or manual text templates)
+    let body = templateName;
+    params.forEach((p, index) => {
+      body = body.replace(new RegExp(`\\{\\{${index + 1}\\}\\}`, "g"), p);
     });
+    options.body = body;
   }
 
-  const body = {
-    messaging_product: "whatsapp",
-    to,
-    type: "template",
-    template: {
-      name: templateName,
-      language: { code: languageCode },
-      ...(components.length > 0 && { components }),
-    },
+  const callbackUrl = getStatusCallback();
+  if (callbackUrl) {
+    options.statusCallback = callbackUrl;
+  }
+
+  const message = await client.messages.create(options);
+  return {
+    messages: [{ id: message.sid }]
   };
-
-  const response = await axios.post(
-    `${BASE_URL}/${PHONE_NUMBER_ID}/messages`,
-    body,
-    { headers: headers() }
-  );
-
-  return response.data;
 };
 
-// Send a free-text message (only for contacts who messaged within 24 hrs)
+// Send a free-text message
 const sendTextMessage = async (to, text) => {
-  const body = {
-    messaging_product: "whatsapp",
-    to,
-    type: "text",
-    text: { body: text },
+  const options = {
+    from: fromPhone,
+    to: formatToTwilioPhone(to),
+    body: text,
   };
 
-  const response = await axios.post(
-    `${BASE_URL}/${PHONE_NUMBER_ID}/messages`,
-    body,
-    { headers: headers() }
-  );
+  const callbackUrl = getStatusCallback();
+  if (callbackUrl) {
+    options.statusCallback = callbackUrl;
+  }
 
-  return response.data;
+  const message = await client.messages.create(options);
+  return {
+    messages: [{ id: message.sid }]
+  };
 };
 
 // Mark message as read
 const markAsRead = async (messageId) => {
-  const body = {
-    messaging_product: "whatsapp",
-    status: "read",
-    message_id: messageId,
-  };
-
-  const response = await axios.post(
-    `${BASE_URL}/${PHONE_NUMBER_ID}/messages`,
-    body,
-    { headers: headers() }
-  );
-
-  return response.data;
+  if (!messageId || !messageId.startsWith("SM")) {
+    return { success: false, message: "Invalid message ID for Twilio read-receipt" };
+  }
+  const response = await client.messages(messageId).update({ status: "read" });
+  return { success: true, sid: response.sid };
 };
 
-// Get all approved templates
+// Get all approved templates from Twilio Content API
 const getTemplates = async () => {
-  const WABA_ID = process.env.WABA_ID;
-  const response = await axios.get(
-    `${BASE_URL}/${WABA_ID}/message_templates?status=APPROVED`,
-    { headers: headers() }
-  );
-  return response.data;
+  try {
+    const templates = await client.content.v1.contents.list({ limit: 50 });
+    return {
+      data: templates.map((t) => ({
+        id: t.sid,
+        name: t.friendlyName,
+        types: t.types,
+      })),
+    };
+  } catch (error) {
+    console.error("Error fetching Twilio templates:", error.message);
+    return { data: [] };
+  }
 };
 
 module.exports = {

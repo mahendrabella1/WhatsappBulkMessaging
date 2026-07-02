@@ -22,6 +22,10 @@ const contactSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    isImportant: {
+      type: Boolean,
+      default: false,
+    },
   },
   {
     timestamps: true,

@@ -310,7 +310,7 @@ export default function BulkSender() {
                   >
                     <option value="">Select template...</option>
                     {templates.map((t) => (
-                      <option key={t.id} value={t.name}>{t.name}</option>
+                      <option key={t.id} value={t.id}>{t.name}</option>
                     ))}
                   </select>
                   <ChevronDown size={12} className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />

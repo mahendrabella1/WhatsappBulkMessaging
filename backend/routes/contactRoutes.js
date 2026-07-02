@@ -112,4 +112,29 @@ router.get("/contacts/export", async (req, res) => {
   }
 });
 
+// Toggle contact important status by phone number
+router.patch("/contacts/important/:phone", async (req, res) => {
+  try {
+    const { phone } = req.params;
+    const { isImportant } = req.body;
+
+    let contact = await Contact.findOne({ phone });
+    if (!contact) {
+      contact = await Contact.create({
+        phone,
+        name: phone,
+        isImportant,
+      });
+    } else {
+      contact.isImportant = isImportant;
+      await contact.save();
+    }
+
+    res.json(contact);
+  } catch (err) {
+    console.error("Failed to toggle important:", err);
+    res.status(500).json({ error: "Failed to update contact status" });
+  }
+});
+
 module.exports = router;

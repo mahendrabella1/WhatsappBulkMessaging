@@ -78,6 +78,7 @@ const sendBulk = async (req, res) => {
       // Small delay to respect rate limits
       await new Promise((r) => setTimeout(r, 200));
     } catch (err) {
+      console.error("Bulk send single item error for phone:", phone, err.message || err);
       failedCount++;
 
       await Message.create({
@@ -87,6 +88,7 @@ const sendBulk = async (req, res) => {
         direction: "outgoing",
         status: "failed",
         campaignId: campaign._id.toString(),
+        errorDetails: err.message || String(err),
       });
 
       io.emit("campaign_progress", {
@@ -149,7 +151,36 @@ const sendSingle = async (req, res) => {
     res.json({ message: "Message sent", data: savedMsg });
   } catch (err) {
     console.error("Send error:", err?.response?.data || err.message);
-    res.status(500).json({ error: err?.response?.data?.error?.message || "Failed to send message" });
+    const errorMsg = err?.response?.data?.error?.message || err.message || String(err);
+
+    try {
+      const contact = await Contact.findOne({ phone });
+      const savedMsg = await Message.create({
+        phone,
+        contactName: contact?.name || "",
+        text: message || `[Template: ${templateName}]`,
+        type,
+        direction: "outgoing",
+        status: "failed",
+        templateName: templateName || "",
+        errorDetails: errorMsg,
+      });
+      io.emit("new_message", savedMsg);
+    } catch (saveErr) {
+      console.error("Failed to save failed message to DB:", saveErr);
+    }
+
+    res.status(500).json({ error: errorMsg });
+  }
+};
+
+// Get campaign message logs
+const getCampaignMessages = async (req, res) => {
+  try {
+    const messages = await Message.find({ campaignId: req.params.id }).sort({ createdAt: 1 });
+    res.json(messages);
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch campaign logs" });
   }
 };
 
@@ -174,4 +205,4 @@ const getTemplates = async (req, res) => {
   }
 };
 
-module.exports = { sendBulk, sendSingle, getCampaigns, getTemplates };
+module.exports = { sendBulk, sendSingle, getCampaigns, getTemplates, getCampaignMessages };
